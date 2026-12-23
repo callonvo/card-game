@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>名人抽卡单机版</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;padding:12px;font-size:16px;line-height:1.5;background:#fafafa;color:#222;margin:0}
+  h3{margin:8px 0 12px}
+  .row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  button{padding:10px 12px;border:1px solid #ccc;border-radius:8px;background:#fff;font-size:15px}
+  button:active{background:#eee}
+  input{padding:10px;border:1px solid #ccc;border-radius:8px;font-size:15px;flex:1;min-width:120px}
+  .box{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px;margin-bottom:10px;white-space:pre-wrap}
+  .bar{background:#eef;border-radius:8px;padding:10px;margin-bottom:10px;font-size:14px}
+  .cards{display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:10px}
+  .card{border:1px solid #ddd;border-radius:8px;padding:8px;background:#fff}
+  .r-N{border-left:5px solid #999}
+  .r-R{border-left:5px solid #3b82f6}
+  .r-SR{border-left:5px solid #a855f7}
+  .r-SSR{border-left:5px solid #f59e0b}
+  .r-UR{border-left:5px solid #ef4444}
+</style>
+</head>
+<body>
+
+<h3>名人抽卡·单机版</h3>
+
+<div class="bar" id="status"></div>
+
+<div class="row">
+  <button onclick="draw()">抽卡</button>
+  <button onclick="usePack()">用抽卡包</button>
+  <button onclick="upgradeBest()">升级最高战力卡</button>
+</div>
+
+<div class="row">
+  <input id="invIn" placeholder="输入好友邀请码">
+  <button onclick="bindInvite()">绑定</button>
+</div>
+
+<div class="row">
+  <button onclick="showInvite()">我的邀请码</button>
+  <button onclick="showBattle()">我的战报码</button>
+</div>
+
+<div class="row">
+  <input id="batIn" placeholder="输入好友战报码">
+  <button onclick="battle()">对战</button>
+</div>
+
+<div class="row">
+  <button onclick="resetAll()">重置存档</button>
+</div>
+
+<div class="box" id="cards"></div>
+<div class="box" id="log">准备就绪。点“抽卡”开始。</div>
+
+<script>
+const CARDS=[
+  {id:1,name:'荆轲',src:'历代',r:'N',w:65,z:45,c:30},
+  {id:2,name:'苏秦',src:'历代',r:'N',w:20,z:70,c:50},
+  {id:3,name:'李广',src:'历代',r:'N',w:70,z:40,c:30},
+  {id:4,name:'陶渊明',src:'历代',r:'N',w:15,z:60,c:60},
+  {id:5,name:'岳飞',src:'历代',r:'R',w:80,z:60,c:50},
+  {id:6,name:'张良',src:'历代',r:'R',w:30,z:90,c:65},
+  {id:7,name:'李白',src:'历代',r:'R',w:40,z:55,c:90},
+  {id:8,name:'韩信',src:'历代',r:'R',w:85,z:70,c:35},
+  {id:9,name:'诸葛亮',src:'三国',r:'SR',w:45,z:98,c:90},
+  {id:10,name:'宋江',src:'水浒',r:'SR',w:50,z:80,c:85},
+  {id:11,name:'曹操',src:'三国',r:'SSR',w:70,z:95,c:85},
+  {id:12,name:'关羽',src:'三国',r:'SSR',w:95,z:70,c:80},
+  {id:13,name:'秦始皇',src:'皇帝',r:'UR',w:70,z:95,c:98},
+  {id:14,name:'李世民',src:'皇帝',r:'UR',w:85,z:90,c:95}
+];
+const CFG={cd:5*60*1000,pityMax:20};
+const FRAG={N:5,R:15,SR:40,SSR:80,UR:100};
+const KEY='mingame_v1';
+
+let S=JSON.parse(localStorage.getItem(KEY)||'null')||{
+  pid:Math.random().toString(36).slice(2,8),
+  last:0,pity:0,frag:0,exp:0,score:0,packs:0,owned:{},invited:[]
+};
+
+function save(){localStorage.setItem(KEY,JSON.stringify(S))}
+function log(t){
+  const el=document.getElementById('log');
+  el.textContent=t+'\n'+el.textContent;
+}
+function card(id){return CARDS.find(x=>x.id==id)}
+function base(x){return x.w+x.z+x.c}
+function powerOf(id,lv){return base(card(+id))+(lv-1)*5}
+
+function myArr(){
+  return Object.entries(S.owned).map(([id,v])=>({id:+id,lv:v.lv}));
+}
+function bestThree(){
+  return myArr().sort((a,b)=>powerOf(b.id,b.lv)-powerOf(a.id,a.lv)).slice(0,3);
+}
+function totalPower(arr){
+  return arr.reduce((s,x)=>s+powerOf(x.id,x.lv),0);
+}
+
+function rare(){
+  const r=Math.random()*10000;
+  if(r<7500)return 'N';
+  if(r<9300)return 'R';
+  if(r<9800)return 'SR';
+  if(r<9950)return 'SSR';
+  return 'UR';
+}
+
+function draw(ignoreCd=false){
+  const now=Date.now();
+  if(!ignoreCd && now-S.last<CFG.cd){
+    const sec=Math.ceil((CFG.cd-(now-S.last))/1000);
+    log('冷却中，还需 '+sec+' 秒');
+    return;
+  }
+
+  let r;
+  if(S.pity>=CFG.pityMax-1){
+    r=Math.random()<0.75?'SSR':'UR';
+    S.pity=0;
+    log('★ 保底触发：必出 SSR 及以上');
+  }else{
+    r=rare();
+    if(r==='SSR'||r==='UR')S.pity=0;
+    else S.pity++;
+  }
+
+  const pool=CARDS.filter(x=>x.r===r);
+  if(!pool.length){log('该稀有度卡池为空');return}
+
+  const c=pool[Math.floor(Math.random()*pool.length)];
+
+  if(S.owned[c.id]){
+    S.frag+=FRAG[c.r];
+    log('重复：'+c.r+' '+c.name+'，碎片 +'+FRAG[c.r]);
+  }else{
+    S.owned[c.id]={lv:1};
+    log('获得：'+c.r+' '+c.name+'（总战力 '+base(c)+'）');
+  }
+
+  if(!ignoreCd)S.last=now;
+  save(); render();
+}
+
+function usePack(){
+  if(S.packs<=0){log('没有抽卡包');return}
+  S.packs--;
+  save();
+  draw(true);
+}
+
+function upgradeBest(){
+  const arr=myArr();
+  if(!arr.length){log('先抽一张卡');return}
+
+  const sorted=arr.sort((a,b)=>powerOf(b.id,b.lv)-powerOf(a.id,a.lv));
+  const target=sorted[0];
+  const o=S.owned[target.id];
+
+  if(o.lv>=10){log(card(target.id).name+' 已满级');return}
+
+  const cost=10+5*(o.lv-1);
+  if(S.frag<cost){log('碎片不足，需要 '+cost+'，当前 '+S.frag);return}
+
+  S.frag-=cost;
+  o.lv++;
+  S.exp+=10;
+
+  log(card(target.id).name+' 升到 '+o.lv+' 级（战力 +5，经验 +10）');
+
+  if(S.exp>=100){
+    S.exp-=100;
+    if(Math.random()<0.5){
+      S.packs++;
+      log('经验满：获得抽卡包 ×1');
+    }else{
+      S.frag+=50;
+      S.score+=20;
+      log('经验满：获得小宝箱（碎片 +50，积分 +20）');
+    }
+  }
+
+  save(); render();
+}
+
+function hash(s){
+  let x=0;
+  for(let i=0;i<s.length;i++)x=(x*31+s.charCodeAt(i))%1296;
+  return x.toString(36).padStart(2,'0');
+}
+
+function inviteCode(){
+  const p='INV-'+S.pid;
+  return p+'-'+hash(p);
+}
+
+function showInvite(){
+  log('我的邀请码：'+inviteCode());
+}
+
+function bindInvite(){
+  const code=document.getElementById('invIn').value.trim();
+  if(!code){log('请输入邀请码');return}
+
+  const a=code.split('-');
+  if(a[0]!=='INV'||a.length!==3||hash(a[0]+'-'+a[1])!==a[2]){
+    log('邀请码无效');
+    return;
+  }
+
+  if(S.invited.includes(a[1])){
+    log('这个邀请码已经绑定过了');
+    return;
+  }
+
+  S.invited.push(a[1]);
+  S.packs++;
+  log('绑定成功：获得抽卡包 ×1（单机版只奖励输入者）');
+  save(); render();
+}
+
+function battleCode(){
+  const arr=bestThree();
+  const body=arr.map(x=>x.id.toString(36).padStart(2,'0')+x.lv.toString(36)).join('.');
+  const p='B1-'+body;
+  return p+'-'+hash(p);
+}
+
+function showBattle(){
+  if(!bestThree().length){log('先抽卡');return}
+  log('我的战报码：'+battleCode());
+}
+
+function battle(){
+  const code=document.getElementById('batIn').value.trim();
+  if(!code){log('请输入战报码');return}
+
+  const a=code.split('-');
+  if(a[0]!=='B1'||a.length!==3||hash(a[0]+'-'+a[1])!==a[2]){
+    log('战报码无效');
+    return;
+  }
+
+  const arr=a[1].split('.').map(x=>({
+    id:parseInt(x.slice(0,2),36),
+    lv:parseInt(x.slice(2),36)
+  }));
+
+  if(!arr.length||arr.some(x=>!card(x.id))){
+    log('对方卡牌不在本地卡池');
+    return;
+  }
+
+  const meArr=bestThree();
+  if(!meArr.length){log('你还没有卡，先抽卡');return}
+
+  const me=totalPower(meArr);
+  const you=totalPower(arr);
+
+  let res;
+  if(me>you){S.score+=10;res='我方胜，积分 +10'}
+  else if(me===you){S.score+=5;res='平局，积分 +5'}
+  else{S.score+=3;res='对方胜，积分 +3'}
+
+  log('我方战力 '+me+' vs 对方 '+you+'：'+res);
+  save(); render();
+}
+
+function render(){
+  const sec=Math.max(0,Math.ceil((CFG.cd-(Date.now()-S.last))/1000));
+  const cdText=S.last===0?'可抽卡':(sec>0?sec+'秒后可抽':'可抽卡');
+
+  document.getElementById('status').textContent=
+    '冷却：'+cdText+
+    '\n保底计数：'+S.pity+'/'+CFG.pityMax+
+    '\n碎片：'+S.frag+'  经验：'+S.exp+'/100  积分：'+S.score+
+    '\n抽卡包：'+S.packs+'  已拥有：'+Object.keys(S.owned).length+'/'+CARDS.length+
+    '\n玩家ID：'+S.pid;
+
+  const box=document.getElementById('cards');
+  const arr=myArr().sort((a,b)=>powerOf(b.id,b.lv)-powerOf(a.id,a.lv));
+
+  if(!arr.length){
+    box.textContent='还没有卡牌。';
+    return;
+  }
+
+  box.innerHTML=arr.map(x=>{
+    const c=card(x.id);
+    const p=powerOf(x.id,x.lv);
+    const cost=x.lv>=10?'已满级':'升级需 '+(10+5*(x.lv-1))+' 碎片';
+    return '<div class="card r-'+c.r+'">'+
+      '<b>'+c.r+' '+c.name+'</b> Lv.'+x.lv+
+      ' <span>战力 '+p+'</span><br>'+
+      '<span>武'+c.w+' 智'+c.z+' 魅'+c.c+' · '+c.src+' · '+cost+'</span>'+
+      '</div>';
+  }).join('');
+}
+
+function resetAll(){
+  if(!confirm('确定重置全部存档？'))return;
+  localStorage.removeItem(KEY);
+  location.reload();
+}
+
+render();
+setInterval(render,1000);
+</script>
+</body>
+</html>
